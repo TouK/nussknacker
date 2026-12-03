@@ -15,6 +15,7 @@ description: Stay informed with detailed changelogs covering new features, impro
 
 ### 1.19.0 (Not released yet)
 
+* [#9487](https://github.com/TouK/nussknacker/pull/9487) Fix: `GET /api/notifications` with a `scenarioName` no longer returns activity notifications of a scenario the user has no `Read` permission for
 * [#9472](https://github.com/TouK/nussknacker/pull/9472) Fix scenarios failing on a null `aggregateBy`, and return `null` from a numeric aggregate that aggregated nothing, in place of `0` or `Double.NaN`
 * [#9467](https://github.com/TouK/nussknacker/pull/9467) Components list: a component with two links shows both as icons, instead of one icon and a menu with the second link
 * [#9465](https://github.com/TouK/nussknacker/pull/9465) Fix: a Variable with a SpEL template expression failed at runtime with `IllegalStateException` when assignments from Unknown type were restricted (`TypingConfiguration.allowUnknownToAnyAssignment = false`). The variable now holds the rendered template text.

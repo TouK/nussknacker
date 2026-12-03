@@ -1,9 +1,12 @@
 package pl.touk.nussknacker.ui.notifications
 
+import cats.data.OptionT
 import pl.touk.nussknacker.engine.api.deployment._
-import pl.touk.nussknacker.engine.api.process.ProcessName
+import pl.touk.nussknacker.engine.api.process.{ProcessIdWithName, ProcessName}
+import pl.touk.nussknacker.security.Permission
+import pl.touk.nussknacker.ui.api.AuthorizeProcess
 import pl.touk.nussknacker.ui.notifications.NotificationService.NotificationsScope
-import pl.touk.nussknacker.ui.process.repository.{DBIOActionRunner, ScenarioActionRepository}
+import pl.touk.nussknacker.ui.process.repository.{DBIOActionRunner, FetchingProcessRepository, ScenarioActionRepository}
 import pl.touk.nussknacker.ui.process.scenarioactivity.FetchScenarioActivityService
 import pl.touk.nussknacker.ui.security.api.LoggedUser
 import pl.touk.nussknacker.ui.util.InMemoryTimeseriesRepository
@@ -43,6 +46,8 @@ object NotificationService {
 
 class NotificationServiceImpl(
     fetchScenarioActivityService: FetchScenarioActivityService,
+    fetchingProcessRepository: FetchingProcessRepository[Future],
+    scenarioAuthorizer: AuthorizeProcess,
     scenarioActionRepository: ScenarioActionRepository,
     globalNotificationRepository: InMemoryTimeseriesRepository[Notification],
     dbioRunner: DBIOActionRunner,
@@ -66,7 +71,7 @@ class NotificationServiceImpl(
       case NotificationsScope.NotificationsForLoggedUserAndScenario(user, processName) =>
         for {
           userAndGlobalNotifications         <- fetchUserAndGlobalNotifications(user)
-          notificationsForScenarioActivities <- notificationsForScenarioActivities(processName, limit)
+          notificationsForScenarioActivities <- notificationsForScenarioActivities(user, processName, limit)
         } yield userAndGlobalNotifications ++ notificationsForScenarioActivities
     }
 
@@ -100,18 +105,19 @@ class NotificationServiceImpl(
       })
   }
 
-  private def notificationsForScenarioActivities(processName: ProcessName, limit: Instant)(
+  // A scenario the user is not allowed to read is treated the same way as a non-existing one
+  private def notificationsForScenarioActivities(user: LoggedUser, processName: ProcessName, limit: Instant)(
       implicit ec: ExecutionContext
   ): Future[List[Notification]] = {
-    for {
-      allActivities <- fetchScenarioActivityService.fetchActivities(processName, Some(limit)).value.map {
-        case Right(activities) => activities
-        case Left(_)           => List.empty
-      }
-      notificationsForScenarioActivities = allActivities.map { activity =>
-        Notification.scenarioStateUpdateNotification(activity, processName)
-      }
-    } yield notificationsForScenarioActivities
+    (for {
+      scenarioId <- OptionT(fetchingProcessRepository.fetchProcessId(processName))
+      _          <- OptionT.liftF(scenarioAuthorizer.check(scenarioId, Permission.Read, user)).filter(identity)
+      allActivities <- OptionT.liftF(
+        fetchScenarioActivityService.fetchActivities(ProcessIdWithName(scenarioId, processName), Some(limit))
+      )
+    } yield allActivities.map { activity =>
+      Notification.scenarioStateUpdateNotification(activity, processName)
+    }).getOrElse(List.empty)
   }
 
   private def fetchGlobalNotificationsAndTriggerEviction(limit: Instant) = {

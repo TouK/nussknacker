@@ -90,6 +90,8 @@ object TapirHttpServiceFactory {
     val notificationApiHttpService = {
       val notificationService = new NotificationServiceImpl(
         fetchScenarioActivityService,
+        futureProcessRepository,
+        processAuthorizer,
         actionRepository,
         globalNotificationRepository,
         dbioRunner,

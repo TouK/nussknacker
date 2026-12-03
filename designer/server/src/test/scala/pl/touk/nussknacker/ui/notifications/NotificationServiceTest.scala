@@ -21,12 +21,14 @@ import pl.touk.nussknacker.engine.build.ScenarioBuilder
 import pl.touk.nussknacker.engine.canonicalgraph.CanonicalProcess
 import pl.touk.nussknacker.engine.deployment.{DeploymentId, ExternalDeploymentId, LatestVersion}
 import pl.touk.nussknacker.engine.util.ExecutionContextWithIORuntimeAdapter
+import pl.touk.nussknacker.security.Permission.Read
 import pl.touk.nussknacker.test.{EitherValuesDetailedMessage, PatientScalaFutures}
 import pl.touk.nussknacker.test.base.db.WithHsqlDbTesting
 import pl.touk.nussknacker.test.config.WithSimplifiedDesignerConfig.TestProcessingType.Streaming
 import pl.touk.nussknacker.test.utils.domain.{ProcessTestData, TestFactory}
 import pl.touk.nussknacker.test.utils.domain.TestFactory.scenarioParametersServiceProvider
 import pl.touk.nussknacker.test.utils.scalas.DBIOActionValues
+import pl.touk.nussknacker.ui.api.AuthorizeProcess
 import pl.touk.nussknacker.ui.limits.{GlobalLimitsConfig, LimitsService}
 import pl.touk.nussknacker.ui.listener.ProcessChangeListener
 import pl.touk.nussknacker.ui.notifications.NotificationService.NotificationsScope
@@ -45,7 +47,7 @@ import pl.touk.nussknacker.ui.process.repository.{
 import pl.touk.nussknacker.ui.process.repository.ProcessRepository.CreateProcessAction
 import pl.touk.nussknacker.ui.process.repository.activities.DbScenarioActivityRepository
 import pl.touk.nussknacker.ui.process.scenarioactivity.FetchScenarioActivityService
-import pl.touk.nussknacker.ui.security.api.LoggedUser
+import pl.touk.nussknacker.ui.security.api.{LoggedUser, RealLoggedUser}
 import pl.touk.nussknacker.ui.util.InMemoryTimeseriesRepository
 
 import java.time.{Clock, Duration, Instant, ZoneId}
@@ -229,6 +231,46 @@ class NotificationServiceTest
     )
   }
 
+  test("Should not return events for scenario which user is not allowed to read") {
+    val processName       = ProcessName("scenario-in-default-category")
+    val id                = saveSampleProcess(processName)
+    val processIdWithName = ProcessIdWithName(id, processName)
+
+    val deploymentManager                           = mock[DeploymentManager]
+    val (deploymentService, _, notificationService) = createServices(deploymentManager, deploymentStatuses = List.empty)
+
+    def notificationsFor(user: LoggedUser): List[Notification] =
+      notificationService
+        .notifications(NotificationsScope.NotificationsForLoggedUserAndScenario(user, processName))
+        .futureValue
+
+    when(deploymentManager.liveDataPreviewSupport).thenReturn(NoLiveDataPreviewSupport)
+    when(deploymentManager.processCommand(any[DMRunDeploymentCommand])).thenReturn(Future.successful(None))
+    when(deploymentManager.processStateDefinitionManager).thenReturn(SimpleProcessStateDefinitionManager)
+    deploymentService
+      .processCommand(
+        RunDeploymentCommand(
+          commonData = CommonCommandData(processIdWithName, None, TestFactory.adminUser("deployer", "deployer")),
+          nodesDeploymentData = Some(NodesDeploymentData.empty),
+          stateRestoringStrategy = StateRestoringStrategy.RestoreStateFromReplacedJobSavepoint,
+          scenarioSource = LatestVersion,
+        )
+      )
+      .futureValue
+      .externalDeploymentId
+      .futureValue
+
+    val userWithReadAccessToOtherCategory = TestFactory.user("otherCategoryUser", "otherCategoryUser", List(Read))
+    val userWithReadAccessToScenarioCategory =
+      RealLoggedUser("defaultCategoryUser", "defaultCategoryUser", Map("Default" -> Set(Read)))
+
+    notificationsFor(userWithReadAccessToOtherCategory) shouldBe Symbol("empty")
+    notificationsFor(userWithReadAccessToScenarioCategory).map(_.message) shouldBe List(
+      "SCENARIO_CREATED",
+      "SCENARIO_DEPLOYED"
+    )
+  }
+
   test("should refresh after action execution finished") {
     val processName       = ProcessName("process-execution-finished")
     val id                = saveSampleProcess(processName)
@@ -380,6 +422,8 @@ class NotificationServiceTest
     val globalNotificationRepository = InMemoryTimeseriesRepository[Notification](Duration.ofHours(1), clock)
     val notificationService = new NotificationServiceImpl(
       scenarioActivityService,
+      processRepository,
+      new AuthorizeProcess(processRepository),
       actionRepository,
       globalNotificationRepository,
       dbioRunner,
